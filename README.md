@@ -20,13 +20,13 @@ Your original images are never changed or moved. They are only copied.
 
 ## 1. What you need
 
-- Python {{PYTHON_VERSIONS}}
+- Python 3.9 or 3.10 (`>=3.9,<3.11`; tested on Python 3.9.25 and 3.10.22)
 - Git
 - An internet connection for the first setup (the DeBCR model is downloaded once)
-- About 3 GB of free disk space if you want the restoration step (TensorFlow and the DeBCR model)
-- {{GPU_NOTE}}
+- About 2 GB of free disk space if you want the restoration step (mostly TensorFlow; the DeBCR weights themselves are under 2 MB)
+- No GPU is needed: the `restore` extra installs the TensorFlow-CPU build, and restoration runs on the CPU
 
-Windows, Linux and macOS are supported.
+Windows, Linux and macOS are supported (tested on Linux).
 
 ## 2. Install
 
@@ -51,9 +51,9 @@ pcm-qar setup
 
 If you only want scoring and sorting, without restoration, install with `pip install .` and add `--no-restore` when you sort.
 
-`pcm-qar check` prints OK or FAIL for each part and tells you how to fix every FAIL.
+`pcm-qar check` prints OK, FAIL or SKIPPED for each part (restore parts are SKIPPED when the `restore` extra is not installed) and tells you how to fix every FAIL.
 
-{{DEBCR_WEIGHTS_NOTE}}
+`pcm-qar setup` downloads the trained DeBCR model weights (`LM_CARE_S.mediterranea_DeBCR.zip`, 894,076 bytes) from Zenodo, verifies their SHA-256 checksum, and stores them in your user data folder (Linux: `~/.local/share/pcm-qar/weights/`; macOS: `~/Library/Application Support/pcm-qar/weights/`; Windows: `%LOCALAPPDATA%\pcm-qar\weights\`) — never in this repository checkout. You only need it once; running `setup` again is safe and will not re-download a verified copy.
 
 ## 3. Quick start with the demo images
 
@@ -66,7 +66,20 @@ pcm-qar calibrate examples/demo/images examples/demo/ratings.csv
 Example output:
 
 ```
-{{CALIBRATE_OUTPUT}}
+Warning: Metric 'clipping_fraction' is constant across calibration images (min == max); its normalised value is fixed to 0.5.
+Calibrated on 10 images (skipped: 0)
+Weights:
+  laplacian_variance     0.0515
+  spectral_energy        0.0000
+  spectral_slope         0.2227
+  edge_width             0.6036
+  snr_db                 0.1222
+  clipping_fraction      0.0000
+  dynamic_range          0.0000
+  mean_brightness        0.0000
+  rms_contrast           0.0000
+Train RMSE: 0.7232  MAE: 0.6801  Spearman: +0.7916
+Saved weights to: weights.json
 ```
 
 This creates `weights.json`. Now score one image:
@@ -77,7 +90,18 @@ pcm-qar score examples/demo/images/1.bmp
 
 Scores of the demo images after this calibration:
 
-{{DEMO_SCORES_TABLE}}
+| Image | Your rating | Score (0–10) |
+|---|---|---|
+| 1.bmp | 6 | 6.67 |
+| 2.bmp | 4 | 3.51 |
+| 3.bmp | 4 | 4.78 |
+| 4.bmp | 6 | 5.58 |
+| 5.bmp | 5 | 5.29 |
+| 6.bmp | 7 | 6.55 |
+| 7.bmp | 8 | 7.12 |
+| 8.bmp | 5 | 5.76 |
+| 9.bmp | 6 | 4.97 |
+| 10.bmp | 4 | 5.02 |
 
 ## 4. Use it on your own data
 
@@ -119,16 +143,26 @@ pcm-qar sort my_session/ --threshold 7
 Example output:
 
 ```
-{{SORT_OUTPUT}}
+[1/10] 1.bmp: 6.67/10 -> bad -> restored/1.png
+[2/10] 10.bmp: 5.02/10 -> bad -> restored/10.png
+[3/10] 2.bmp: 3.51/10 -> bad -> restored/2.png
+[4/10] 3.bmp: 4.78/10 -> bad -> restored/3.png
+[5/10] 4.bmp: 5.58/10 -> bad -> restored/4.png
+[6/10] 5.bmp: 5.29/10 -> bad -> restored/5.png
+[7/10] 6.bmp: 6.55/10 -> bad -> restored/6.png
+[8/10] 7.bmp: 7.12/10 -> good
+[9/10] 8.bmp: 5.76/10 -> bad -> restored/8.png
+[10/10] 9.bmp: 4.97/10 -> bad -> restored/9.png
+Summary: total=10, good=1, bad=9, restored=9, errors=0. Output: 2026-12-12_18-07-09_sorted
 ```
 
-The results appear in a new folder next to your session folder. Its name is the date and time of the run, for example `2026-12-12_14-30-05_sorted/`. Every run makes a new folder, so earlier results are never overwritten:
+The results appear in a new folder next to your session folder. Its name is the date and time of the run, for example `2026-12-12_18-07-09_sorted/`. Every run makes a new folder, so earlier results are never overwritten:
 
 ```
-2026-12-12_14-30-05_sorted/
+2026-12-12_18-07-09_sorted/
   good/        images with score >= 7
   bad/         images with score < 7
-  restored/    restored version of every image in bad/ (PNG, same name)
+  restored/    restored version of every image in bad/ (PNG, named `<stem>.png`)
   scores.csv   every image, its score, where it went, and any problem
 ```
 
@@ -138,7 +172,7 @@ Options:
 |---|---|
 | `--threshold 7` | your cut-off score; default is 7 |
 | `--weights path/to/weights.json` | use a different calibration file (default: `weights.json` in the current folder) |
-| `--out folder` | choose the output folder yourself (it must not already contain files) |
+| `--out folder` | choose the output folder yourself (it must not already contain files, and must not be inside the session folder) |
 | `--no-restore` | only sort into `good/` and `bad/`; skip DeBCR |
 
 One damaged or unreadable image never stops the run. It is listed in `scores.csv` with the reason, and all other images are still processed.
@@ -176,13 +210,13 @@ The restoration uses **DeBCR** (a physics-informed neural network). It works on 
 
 | Message or problem | What to do |
 |---|---|
-| `need at least 9 rated images` | add more rated images to the CSV |
-| `all ratings are identical` | rate a wider range of images |
-| `weights file not found` | run `pcm-qar calibrate` first, or pass `--weights` |
-| `TensorFlow is not installed` | `pip install -e ".[restore]"`, or use `--no-restore` |
+| `usable rated images found; at least 9 are required` | add more rated images to the CSV |
+| `All ratings are identical` | rate a wider range of images |
+| `Weights file not found` | run `pcm-qar calibrate` first, or pass `--weights` |
+| `DeBCR restoration requires the \`restore\` extra` | `pip install ".[restore]"`, or use `--no-restore` |
 | `DeBCR weights not found` | run `pcm-qar setup` |
 | `pcm-qar setup` cannot download | check your internet connection and run it again; it is safe to repeat |
-| An image shows `error` in `scores.csv` | the file is damaged or in an unsupported format; supported: bmp, png, tif/tiff, jpg, 8-bit and 16-bit, grayscale or colour |
+| An image shows `error` in `scores.csv` | the file is damaged or in an unsupported format; supported: bmp, png, tif/tiff, jpg/jpeg, 8-bit and 16-bit, grayscale or colour |
 | `pcm-qar: command not found` | activate your virtual environment, or use `python -m pcm_qar` |
 | Almost everything lands in `bad/` | your threshold may be too high for your own ratings; check `scores.csv` and your rated images, or lower `--threshold` |
 

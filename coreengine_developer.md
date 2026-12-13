@@ -1,4 +1,6 @@
-# developer.md — pcm-qar code guide
+# coreengine_developer.md — pcm-qar engine code guide
+
+For the desktop app (which is a thin front-end over this engine), see [app_developer.md](app_developer.md).
 
 This file describes how the code is organised. It must always match the repository (the tree below lists every file in the repository except caches and `.git/`; keep it in sync when you add or remove files).
 
@@ -10,7 +12,10 @@ sort:       session folder + weights.json + threshold  ->  good/  bad/  restored
 score:      one image + weights.json  ->  number in [0, 10]
 setup:      download trained DeBCR weights  ->  <home>/weights/
 check:      diagnose environment + self-tests  ->  OK/FAIL table
+gui:        desktop app (Calibration/Assessment tabs)  ->  same engine APIs via pcm_qar.pipeline (see app_developer.md)
 ```
+
+The engine entry points shared by the CLI and the GUI live in `pcm_qar.pipeline` (re-exported from `calibrate.py`, `sorting.py`, `environment.py`): `calibrate_pairs`, `sort_session`, `validate_sort_paths`, `restore_status`, `ensure_restore_model`. Expected failures raise `PcmQarError` subclasses (`pcm_qar/errors.py`); the engine never prints results and never calls `sys.exit` — the CLI formats and prints.
 
 ## 2. Stack and libraries
 
@@ -20,20 +25,26 @@ check:      diagnose environment + self-tests  ->  OK/FAIL table
 | numpy | metrics, scoring, calibration, restore | all array maths, the fit is plain numpy | `==1.23.5` |
 | Pillow | `loader.py`, `restore/` | reading and writing images (8/16-bit, RGB/gray) | `==11.3.0` |
 | `debcr[tf-cpu]` (official DeBCR package, brings TensorFlow-CPU) | `restore/` only, optional extra `restore` | DeBCR restoration network | `==0.1.0` / TensorFlow-CPU `==2.11.0` |
+| PySide6 | `gui/` only (lazy import) | desktop app toolkit; core dependency so one install gives the full app | `>=6.6,<6.9` (6.8.3 tested; wheels verified for Python 3.9/3.10 on Linux and Windows) |
+| platformdirs | `gui/storage.py` | user data folder for the GUI calibration (`.../pcm-qar/calibration/`) | `>=4,<5` |
 | pytest | `tests/` only, optional extra `dev` | tests | `==8.4.2` |
+| pytest-qt | `tests/gui/` only, optional extra `dev` | Qt widgets in tests (offscreen) | `>=4.3,<5` |
 
-Not used by pcm-qar code on purpose: SciPy, OpenCV, scikit-image, pandas, click. (SciPy and scikit-image can still be installed purely as transitive prerequisites of `debcr` when the `restore` extra is used; pcm-qar itself never imports them.) The metrics use their own small convolution and filter code (`metrics/mathutils.py`), the CLI uses `argparse`, the CSV files are read with `csv`. Keep the base install at numpy + Pillow.
+Not used: SciPy, OpenCV, scikit-image, pandas, click. (SciPy and scikit-image can still be installed purely as transitive prerequisites of `debcr` when the `restore` extra is used; pcm-qar itself never imports them.) The metrics use their own small convolution and filter code (`metrics/mathutils.py`), the CLI uses `argparse`, the CSV files are read with `csv`. The base install is numpy + Pillow + PySide6 + platformdirs; the GUI modules are imported lazily, so the CLI still runs if Qt cannot load.
 
-The direct versions are pinned exactly (`==`) in `pyproject.toml`; `debcr[tf-cpu]==0.1.0` in turn exact-pins `tensorflow-cpu==2.11.0` and `numpy==1.23.5`, while its other transitive prerequisites (for example matplotlib and scikit-image) are left to pip's resolver. DeBCR is neither a submodule nor copied into the repo: it is the pinned PyPI package `debcr[tf-cpu]` (extra `restore`). Only the trained model weights are downloaded, by `pcm-qar setup`, into the user data folder `<home>` (`PCM_QAR_HOME`, else Linux `~/.local/share/pcm-qar`, macOS `~/Library/Application Support/pcm-qar`, Windows `%LOCALAPPDATA%\pcm-qar`). A normal `pip install ".[restore]"` therefore works from any clone. TensorFlow 2.11 limits the supported Python versions (see `requires-python`). To update DeBCR: change the pin and, if needed, the weights URL and hash in `config.py`, re-verify section 6, run the full tests.
+The engine versions are pinned exactly (`==`) in `pyproject.toml`; PySide6/platformdirs/pytest-qt use ranges (above) because exact pins would needlessly exclude compatible wheels for Python 3.9/3.10. `debcr[tf-cpu]==0.1.0` in turn exact-pins `tensorflow-cpu==2.11.0` and `numpy==1.23.5`, while its other transitive prerequisites (for example matplotlib and scikit-image) are left to pip's resolver. DeBCR is neither a submodule nor copied into the repo: it is the pinned PyPI package `debcr[tf-cpu]` (extra `restore`). Only the trained model weights are downloaded, by `pcm-qar setup`, into the user data folder `<home>` (`PCM_QAR_HOME`, else Linux `~/.local/share/pcm-qar`, macOS `~/Library/Application Support/pcm-qar`, Windows `%LOCALAPPDATA%\pcm-qar`). A normal `pip install ".[restore]"` therefore works from any clone. TensorFlow 2.11 limits the supported Python versions (see `requires-python`). To update DeBCR: change the pin and, if needed, the weights URL and hash in `config.py`, re-verify section 6, run the full tests.
 
 ## 3. Repository tree and purpose of each file
 
 ```
 pcm-qar/
-├── pyproject.toml            package metadata, license (MIT), pinned dependencies, extras (restore, dev), console script `pcm-qar`, pytest marker `slow`
+├── pyproject.toml            package metadata, license (MIT), pinned dependencies, extras (restore, dev), console scripts `pcm-qar` and `pcm-qar-gui`, pytest marker `slow`
+├── MANIFEST.in               sdist only: both developer docs, README, LICENSE, tests/*.py (so the sdist contains the docs and tests/gui)
 ├── LICENSE                   MIT license text
-├── README.md                 user guide (install, calibrate, sort, troubleshooting)
-├── developer.md              this file
+├── README.md                 user guide (install, calibrate, sort, desktop app, troubleshooting)
+├── coreengine_developer.md   this file (engine)
+├── app_developer.md          desktop app guide (see that file for gui/ and tests/gui/ details)
+├── .github/workflows/        ci.yml (push/PR matrix), release.yml (tag v* -> PyPI trusted publishing)
 ├── .gitignore                ignores caches, egg-info, venvs, weights.json, *_sorted/
 ├── examples/
 │   └── demo/
@@ -42,15 +53,18 @@ pcm-qar/
 ├── src/pcm_qar/
 │   ├── __init__.py           package version `__version__`
 │   ├── __main__.py           lets `python -m pcm_qar` run the CLI
-│   ├── cli.py                argparse definitions of all commands, turns exceptions into one-line messages and exit codes
+│   ├── cli.py                argparse definitions of all commands (incl. `gui`, lazy Qt import), delegating to calibrate/sort_session/environment, turns exceptions into one-line messages and exit codes
 │   ├── config.py             constants only: metric names and order, directions (H/L), analysis constants, defaults (threshold 7, ridge lambda, minimum images, patch size 128, image extensions), DeBCR weights pin (`DEBCR_WEIGHTS_URL`, `DEBCR_WEIGHTS_SHA256`)
-│   ├── loader.py             `load_image` (any supported image -> 2D float array in [0,1]) and `crop_border`
+│   ├── errors.py             `PcmQarError` base class for expected engine errors
+│   ├── pipeline.py           public engine API re-exports shared by CLI and GUI (no science here)
+│   ├── loader.py             `load_image`/`read_grayscale_float` (any supported image -> 2D float array in [0,1]) and `crop_border`
 │   ├── features.py           `extract_features(path)` -> the 9 raw metric values in fixed order; cleans NaN/inf; raises `ImageReadError`
 │   ├── scoring.py            `normalise` (min-max, direction flip, clip) and `score = 10 * w.f`
-│   ├── weights.py            `Calibration` dataclass; `save`/`load` of weights.json with strict validation
-│   ├── calibrate.py          reads ratings CSV, matches images by file name, fits weights (projected gradient on the simplex), writes weights.json
-│   ├── sorting.py            `run_sort`: scan folder, score, copy to good/bad, call restoration, write scores.csv
-│   ├── environment.py        `setup` (download and verify the trained DeBCR weights) and `check` (diagnostic table and self-test)
+│   ├── weights.py            `Calibration` dataclass; `save`/`load` of weights.json with strict validation; `CalibrationError(PcmQarError, ValueError)`
+│   ├── calibrate.py          `calibrate_pairs(pairs, out_path) -> CalibrationResult` (the fit); `run_calibration` reads the ratings CSV and delegates to it
+│   ├── sorting.py            `sort_session(..., progress=SortEvent callback) -> SortSummary`, `validate_sort_paths`, `format_sort_event/summary` (CLI text), legacy `run_sort` string wrapper
+│   ├── environment.py        `run_setup`/`ensure_restore_model` (download and verify the trained DeBCR weights), `restore_status`/`restore_extra_installed`/`restore_model_present` (no TensorFlow import), `run_check` (diagnostic table and self-test)
+│   ├── gui/                  desktop app; thin front-end over pipeline (full guide: app_developer.md)
 │   ├── metrics/
 │   │   ├── __init__.py       exports `compute_all_*` functions
 │   │   ├── sharpness.py      Laplacian variance, spectral energy fraction, spectral slope, edge width
@@ -60,7 +74,7 @@ pcm-qar/
 │   └── restore/
 │       ├── __init__.py       public function `restore_image(path, out_path)`
 │       ├── prepare.py        reflection-pad to a multiple of 128, build the DeBCR input, return original shape and tile grid
-│       ├── runner.py         runs DeBCR in-process through the `debcr` Python API (lazy import, model loaded once per run, CPU), finds the weights
+│       ├── runner.py         runs DeBCR in-process through the `debcr` Python API (lazy import, model loaded once per run, CPU), finds the weights; `RestoreError(PcmQarError, RuntimeError)`
 │       └── postprocess.py    stitches tiles, crops to original size, saves PNG
 └── tests/
     ├── conftest.py           fixtures: synthetic images, temp sessions
@@ -69,7 +83,9 @@ pcm-qar/
     ├── test_scoring.py       normalisation, direction flip, clipping, score range
     ├── test_calibrate.py     any N, name matching, error cases, weight constraints, weight recovery
     ├── test_sort.py          threshold edge, clashes, corrupt files, empty folder, originals untouched
-    └── test_restore.py       pad/stitch round trip; real DeBCR run (marked `slow`)
+    ├── test_pipeline.py      calibrate_pairs == folder+CSV on demo, SortEvent once per image, validate_sort_paths, restore_status without extra
+    ├── test_restore.py       pad/stitch round trip; real DeBCR run (marked `slow`)
+    └── gui/                  GUI tests (offscreen, storage redirected); see app_developer.md
 ```
 
 ## 4. Scoring method (poster method)
@@ -102,14 +118,16 @@ subject to  w >= 0,  sum(w) = 1
 
 The problem is a convex quadratic. It is solved by projected gradient descent with step `1/L` (L = largest eigenvalue of the Hessian), projecting onto the simplex after each step (sort-based projection, `calibrate.project_simplex`), for at most 10000 iterations (`calibrate.PGD_MAX_ITER`) and stopping early when `||w_new - w|| < 1e-12` (`calibrate.PGD_TOL`). `lambda = config.RIDGE_LAMBDA` (0.01). No SciPy.
 
-Constraints on the input: at least 9 usable images (recommended 10 or more), ratings inside `[0, 10]`, not all ratings identical. A warning is printed if the rating spread is below 3 points.
+Constraints on the input: at least 9 usable images (recommended 10 or more), ratings inside `[0, 10]`, not all ratings identical. A warning is recorded if the rating spread is below 3 points.
+
+Entry points: `calibrate.calibrate_pairs(pairs, out_path)` takes `(image_path, rating)` pairs directly (the GUI path) and returns a `CalibrationResult` (calibration, weights path, n_used, skipped, warnings; `weights`/`rmse`/`mae`/`spearman` as properties). `calibrate.run_calibration(images_dir, ratings_csv, out_path)` only reads/validates the CSV, matches file names in the folder, and delegates — same maths and same error/warning strings. Missing/unreadable images are skipped and reported by file name in both paths; all expected failures raise `CalibrationError(PcmQarError, ValueError)` instead of printing or exiting.
 
 ### weights.json schema (version 1)
 
 ```json
 {
   "schema_version": 1,
-  "package_version": "0.1.0",
+  "package_version": "0.2.0",
   "metric_names": ["laplacian_variance", "...", "rms_contrast"],
   "weights": [0.1, "... 9 numbers, >= 0, sum 1"],
   "mins": ["... 9 numbers"],
@@ -134,6 +152,7 @@ Constraints on the input: at least 9 usable images (recommended 10 or more), rat
 | `pcm-qar score IMAGE` | `--weights weights.json` | prints `Image: <name>  Quality Score: x.xx/10` |
 | `pcm-qar sort SESSION_DIR` | `--threshold 7` `--weights weights.json` `--out DIR` `--no-restore` | default out dir: a new folder `<YYYY-MM-DD_HH-MM-SS>_sorted` next to the session folder; score >= threshold goes to good |
 | `pcm-qar setup` | `--home DIR` | downloads the trained DeBCR weights into `<home>/weights/` |
+| `pcm-qar gui` | `--self-test` | launches the desktop app (`pcm-qar-gui` is the same entry point); Qt is imported lazily and a friendly message (with the Linux `libxcb-cursor0` hint) is printed with exit code 2 if it cannot load |
 | `pcm-qar check` | `--home DIR` | diagnostic table and self-test; restore parts show `SKIPPED` (not failed) when TensorFlow/debcr are not installed |
 | any | `--version` `--help` | |
 
@@ -170,7 +189,8 @@ Rules of the integration:
 - A failing image is recorded in `scores.csv` and the run continues. A failing restoration leaves the image in `bad/`.
 - Restoration is checked before the loop starts: if TensorFlow or the weights are missing, `sort` exits with code 2 and tells the user to install, run `setup`, or use `--no-restore`.
 - Every `sort` run writes a new folder `<YYYY-MM-DD_HH-MM-SS>_sorted` next to the session folder (suffix `_2`, `_3` on a clash). Earlier results are never overwritten. `--out` refuses an existing non-empty folder.
-- The output folder must not be inside the session folder.
+- The output folder must not be inside the session folder. Both rules are enforced by `sorting.validate_sort_paths(session_dir, out_dir)`, which the CLI path and the GUI both call (the GUI validates its timestamped target before starting).
+- `sort_session(..., progress=callback)` emits one `SortEvent(index, total, name, score, label, restored_path, error)` per image (`label` is `good`/`bad`/`error`; a failed restoration stays `bad` with `error="restore-failed: ..."`). The CLI prints `sorting.format_sort_event` lines plus `format_sort_summary`; legacy `run_sort(..., progress_cb=print)` is a thin wrapper kept for compatibility.
 
 ## 8. Running the tests
 
@@ -178,9 +198,10 @@ Rules of the integration:
 pip install -e ".[restore,dev]"
 pytest -q tests                      # everything
 pytest -q tests -m "not slow"        # without the DeBCR run
+QT_QPA_PLATFORM=offscreen pytest -q tests/gui   # GUI tests only (headless)
 ```
 
-Tests create all synthetic data in `tmp_path`; they never write into the repository.
+Tests create all synthetic data in `tmp_path`; they never write into the repository or the real user data folder (GUI storage is redirected to `tmp_path` by the fixture in `tests/gui/conftest.py`).
 
 ## 9. How to change things
 
@@ -188,6 +209,7 @@ Tests create all synthetic data in `tmp_path`; they never write into the reposit
 - **Change a direction (for example mean brightness):** edit `config.DIRECTIONS`, then calibrate again. Old `weights.json` files keep their own stored directions.
 - **Update DeBCR:** change the pinned `debcr` version in `pyproject.toml` (and the weights URL and hash in `config.py` if they changed), re-verify section 6, run the slow tests.
 - **Change the default threshold or ridge strength:** `config.py`, then update README and this file.
+- **Change shared engine behaviour:** edit `calibrate.py`/`sorting.py`/`environment.py` (the implementations) and keep the `pcm_qar.pipeline` re-exports in sync; the CLI and GUI both call those APIs, so a change lands in both at once. Never put scientific logic in `gui/` (see app_developer.md).
 
 ## 10. Performance
 
@@ -206,5 +228,11 @@ One line per non-obvious decision, added during the build.
 - Custom non-overlapping `128x128` row-major tiling in `restore/prepare.py` and `restore/postprocess.py` instead of `debcr.data.crop`/`stitch`, because `debcr`'s built-in helpers apply 0.5-overlap cosine blending (disallowed by our no-blending rule) and have a `nx != ny` indexing bug.
 - `features.py`: `extract_features(path)` -> the 9 raw metric values in fixed order; replaces `NaN` with `0.0` and `+/-inf` with `+/-1e6`; raises `ImageReadError` on unreadable or undersized images.
 - Keep the `restore` extra as the single pin `debcr[tf-cpu]==0.1.0`: its metadata exact-pins `tensorflow-cpu==2.11.0` and `numpy==1.23.5`, verified in fresh installs on Python 3.9.25 and 3.10.22 (`pip install -e ".[restore,dev]"`, `setup`, `check`, full tests) and in a non-editable install from a deleted copy (`setup`, `check`, `calibrate`, `sort` from another directory).
-- Removed the stray `files/` folder (stale duplicate copies of `README.md`, `developer.md` and the deleted build-plan file from an intermediate commit): the tree in section 3 lists every repository file, and duplicates would have contradicted it.
+- Removed the stray `files/` folder (stale duplicate copies of the README, the former engine guide and the deleted build-plan file from an intermediate commit): the tree in section 3 lists every repository file, and duplicates would have contradicted it.
 - Section 6 CPU timing uses the measured values in section 10 (model load 12.64s; 480x752 restoration 10.28s) rather than earlier preliminary estimates, so both sections agree.
+- Shared engine API in `pcm_qar.pipeline` (`calibrate_pairs`, `sort_session`, `validate_sort_paths`, `restore_status`, `ensure_restore_model`): implementations stay in `calibrate.py`/`sorting.py`/`environment.py`, the CLI delegates to them, and the GUI calls the same functions — one maths implementation for CLI, GUI and library users.
+- `errors.py`: `PcmQarError` is the common base; `CalibrationError(PcmQarError, ValueError)`, `SortError(PcmQarError, ValueError)`, `ImageReadError(PcmQarError)` and `RestoreError(PcmQarError, RuntimeError)` keep their historical bases so existing `except ValueError`/`except RuntimeError` code is unaffected.
+- `sort_session` progress is a `SortEvent` callback (not strings); `format_sort_event`/`format_sort_summary` in `sorting.py` reproduce the CLI's historical lines byte-for-byte, and legacy `run_sort(progress_cb=str)` wraps the new API.
+- `SortSummary.output_dir` is the primary field; `out_dir` is kept as a synced alias for pre-existing callers.
+- `restore_status()` returns `(extra_installed, reason)`: the boolean answers "is the `restore` extra installed", and the reason distinguishes "model present" from "model will be downloaded on first restored run" — the GUI enables its restoration checkbox on the boolean and downloads via `ensure_restore_model` when needed. Status checks use package metadata only and never import TensorFlow.
+- `MANIFEST.in` added so the sdist contains both developer docs and `tests/gui/` (setuptools otherwise omits root Markdown files other than the README).

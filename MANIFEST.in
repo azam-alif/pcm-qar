@@ -1,0 +1,2 @@
+include README.md LICENSE coreengine_developer.md app_developer.md
+recursive-include tests *.py

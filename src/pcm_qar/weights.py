@@ -9,11 +9,12 @@ from pathlib import Path
 from typing import Any, List, Union
 
 from pcm_qar import __version__, config
+from pcm_qar.errors import PcmQarError
 
 SCHEMA_VERSION = 1
 
 
-class CalibrationError(ValueError):
+class CalibrationError(PcmQarError, ValueError):
     """Raised when a calibration/weights file is missing, malformed, or invalid."""
 
 

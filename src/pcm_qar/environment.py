@@ -13,7 +13,7 @@ import urllib.request
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Callable, List, Optional, Tuple
 
 import numpy as np
 from PIL import Image
@@ -41,7 +41,13 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def run_setup(home_override: Optional[Path] = None) -> Path:
+def _print_emit(text: str, end: str = "\n") -> None:
+    print(text, end=end, flush=True)
+
+
+def _run_setup(
+    home_override: Optional[Path], emit: Callable[[str, str], None]
+) -> Path:
     """Download and verify the trained DeBCR weights into <home>/weights/."""
     weights_root = get_weights_root(home_override)
     weights_root.mkdir(parents=True, exist_ok=True)
@@ -50,17 +56,17 @@ def run_setup(home_override: Optional[Path] = None) -> Path:
     if zip_dest.is_file() and _sha256_file(zip_dest) == config.DEBCR_WEIGHTS_SHA256:
         try:
             ckpt_dir = resolve_weights_dir(home_override)
-            print(f"DeBCR weights already present and verified: {ckpt_dir}")
+            emit(f"DeBCR weights already present and verified: {ckpt_dir}", "\n")
             return ckpt_dir
         except RestoreError:
             # Zip is good, just re-extract
             with zipfile.ZipFile(zip_dest, "r") as zf:
                 zf.extractall(weights_root)
             ckpt_dir = resolve_weights_dir(home_override)
-            print(f"DeBCR weights extracted and verified: {ckpt_dir}")
+            emit(f"DeBCR weights extracted and verified: {ckpt_dir}", "\n")
             return ckpt_dir
 
-    print(f"Downloading DeBCR weights from {config.DEBCR_WEIGHTS_URL} ...")
+    emit(f"Downloading DeBCR weights from {config.DEBCR_WEIGHTS_URL} ...", "\n")
     with tempfile.TemporaryDirectory() as td:
         tmp_zip = Path(td) / WEIGHTS_ZIP_NAME
 
@@ -68,14 +74,14 @@ def run_setup(home_override: Optional[Path] = None) -> Path:
             if total_size > 0:
                 downloaded = min(total_size, block_num * block_size)
                 pct = 100.0 * downloaded / total_size
-                print(f"\r  {pct:5.1f}% ({downloaded}/{total_size} bytes)", end="", flush=True)
+                emit(f"\r  {pct:5.1f}% ({downloaded}/{total_size} bytes)", "")
 
         try:
             urllib.request.urlretrieve(config.DEBCR_WEIGHTS_URL, tmp_zip, reporthook=_reporthook)
         except Exception as exc:
-            print()
+            emit("", "\n")
             raise RestoreError(f"Failed to download DeBCR weights: {exc}") from exc
-        print()
+        emit("", "\n")
 
         digest = _sha256_file(tmp_zip)
         if digest != config.DEBCR_WEIGHTS_SHA256:
@@ -89,7 +95,48 @@ def run_setup(home_override: Optional[Path] = None) -> Path:
             zf.extractall(weights_root)
 
     ckpt_dir = resolve_weights_dir(home_override)
-    print(f"DeBCR weights verified (sha256 OK) and saved to: {ckpt_dir}")
+    emit(f"DeBCR weights verified (sha256 OK) and saved to: {ckpt_dir}", "\n")
+    return ckpt_dir
+
+
+def run_setup(home_override: Optional[Path] = None) -> Path:
+    """Download and verify the trained DeBCR weights into <home>/weights/."""
+    return _run_setup(home_override, _print_emit)
+
+
+def ensure_restore_model(
+    progress: Optional[Callable[[str], None]] = None,
+    home_override: Optional[Path] = None,
+) -> Path:
+    """Return the DeBCR weights directory, downloading/verifying it if needed.
+
+    ``progress``, if given, receives human-readable status lines. This
+    never imports TensorFlow/debcr; it only downloads and verifies weights.
+    """
+    state = {"last_pct": -1}
+
+    def emit(text: str, end: str = "\n") -> None:
+        if progress is None:
+            return
+        msg = text.strip()
+        if not msg:
+            return
+        if "% (" in msg:
+            try:
+                pct = int(float(msg.split("%")[0]))
+            except ValueError:
+                pct = -1
+            if pct == state["last_pct"]:
+                return
+            state["last_pct"] = pct
+        progress(msg)
+
+    try:
+        ckpt_dir = resolve_weights_dir(home_override)
+    except RestoreError:
+        return _run_setup(home_override, emit)
+    if progress is not None:
+        progress(f"DeBCR weights already present and verified: {ckpt_dir}")
     return ckpt_dir
 
 
@@ -108,6 +155,50 @@ def _pkg_version(name: str) -> Optional[str]:
         return importlib.metadata.version(name)
     except importlib.metadata.PackageNotFoundError:
         return None
+
+
+def restore_extra_installed() -> bool:
+    """True when the debcr/TensorFlow packages of the restore extra are present.
+
+    Uses package metadata only, so TensorFlow is never imported.
+    """
+    tf_ver = _pkg_version("tensorflow-cpu") or _pkg_version("tensorflow")
+    return tf_ver is not None and _pkg_version("debcr") is not None
+
+
+def restore_model_present(home_override: Optional[Path] = None) -> bool:
+    """True when the downloaded DeBCR checkpoint is present."""
+    try:
+        resolve_weights_dir(home_override)
+    except RestoreError:
+        return False
+    return True
+
+
+def restore_status(
+    home_override: Optional[Path] = None,
+) -> Tuple[bool, str]:
+    """Report restoration availability without importing TensorFlow.
+
+    The boolean means the ``restore`` extra is installed (restoration can
+    be attempted; a missing model is downloaded by ensure_restore_model).
+    The string explains the detailed state for display.
+    """
+    if not restore_extra_installed():
+        return (
+            False,
+            'restore extra not installed: install with `pip install "pcm-qar[restore]"` '
+            "to enable restoration",
+        )
+    try:
+        ckpt_dir = resolve_weights_dir(home_override)
+    except RestoreError:
+        return (
+            True,
+            "DeBCR model not downloaded yet; it will be downloaded on the first "
+            "run with restoration",
+        )
+    return True, f"DeBCR restoration available (model in {ckpt_dir})"
 
 
 def run_check(home_override: Optional[Path] = None) -> Tuple[List[CheckRow], bool]:
@@ -187,7 +278,7 @@ def run_check(home_override: Optional[Path] = None) -> Tuple[List[CheckRow], boo
             w_dir = resolve_weights_dir(home_override)
             rows.append(CheckRow("DeBCR weights", "OK", str(w_dir)))
             weights_ok = True
-        except RestoreError as exc:
+        except RestoreError:
             rows.append(
                 CheckRow(
                     "DeBCR weights",

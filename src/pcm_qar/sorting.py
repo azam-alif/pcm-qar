@@ -10,26 +10,50 @@ from pathlib import Path
 from typing import Callable, List, Optional, Tuple, Union
 
 from pcm_qar import config
-from pcm_qar.features import ImageReadError, extract_features
+from pcm_qar.errors import PcmQarError
+from pcm_qar.features import extract_features
 from pcm_qar.scoring import score
 from pcm_qar.weights import Calibration
 
 
-class SortError(ValueError):
+class SortError(PcmQarError, ValueError):
     """Raised when a sort session cannot be started (invalid dirs, empty, etc.)."""
+
+
+@dataclass
+class SortEvent:
+    """Progress event for one image in a sort run."""
+
+    index: int
+    total: int
+    name: str
+    score: Optional[float]
+    label: str  # "good", "bad", or "error"
+    restored_path: Optional[Path] = None
+    error: Optional[str] = None
 
 
 @dataclass
 class SortSummary:
     """Summary of a completed sort run."""
 
-    out_dir: Path
-    scores_csv: Path
-    total: int
-    good: int
-    bad: int
-    restored: int
-    errors: int
+    total: int = 0
+    good: int = 0
+    bad: int = 0
+    restored: int = 0
+    errors: int = 0
+    output_dir: Optional[Path] = None
+    scores_csv: Optional[Path] = None
+    out_dir: Optional[Path] = None
+
+    def __post_init__(self) -> None:
+        if self.output_dir is None:
+            self.output_dir = self.out_dir
+        if self.output_dir is not None:
+            self.output_dir = Path(self.output_dir)
+        self.out_dir = self.output_dir
+        if self.scores_csv is not None:
+            self.scores_csv = Path(self.scores_csv)
 
 
 def _default_out_dir(session_dir: Path) -> Path:
@@ -60,36 +84,49 @@ def _unique_path(directory: Path, filename: str) -> Path:
         idx += 1
 
 
+def validate_sort_paths(
+    session_dir: Union[str, Path], out_dir: Union[str, Path]
+) -> None:
+    """Validate session/output directories for a sort run.
+
+    Raises SortError if the session is missing, the output exists and is
+    not an empty directory, or the output is inside the session folder.
+    """
+    sess_path = Path(session_dir)
+    if not sess_path.is_dir():
+        raise SortError(f"Session directory not found: {sess_path}")
+
+    resolved_out = Path(out_dir)
+    if resolved_out.exists():
+        if not resolved_out.is_dir():
+            raise SortError(
+                f"Output path '{resolved_out}' exists and is not a directory."
+            )
+        if any(resolved_out.iterdir()):
+            raise SortError(
+                f"Output directory '{resolved_out}' already exists and is not empty. "
+                "Please choose another name with --out."
+            )
+
+    session_resolved = sess_path.resolve()
+    out_check = resolved_out.resolve()
+    if out_check == session_resolved or session_resolved in out_check.parents:
+        raise SortError(
+            f"Output directory '{resolved_out}' cannot be inside the session directory "
+            f"'{sess_path}'."
+        )
+
+
 def _validate_dirs(session_dir: Path, out_dir: Optional[Path]) -> Path:
     """Validate session_dir and resolve/validate out_dir."""
     if not session_dir.is_dir():
         raise SortError(f"Session directory not found: {session_dir}")
 
-    session_resolved = session_dir.resolve()
-
     if out_dir is None:
-        resolved_out = _default_out_dir(session_resolved)
-    else:
-        resolved_out = out_dir
-        if resolved_out.exists():
-            if not resolved_out.is_dir():
-                raise SortError(
-                    f"Output path '{resolved_out}' exists and is not a directory."
-                )
-            if any(resolved_out.iterdir()):
-                raise SortError(
-                    f"Output directory '{resolved_out}' already exists and is not empty. "
-                    "Please choose another name with --out."
-                )
+        return _default_out_dir(session_dir.resolve())
 
-    out_check = resolved_out.resolve()
-    if out_check == session_resolved or session_resolved in out_check.parents:
-        raise SortError(
-            f"Output directory '{resolved_out}' cannot be inside the session directory "
-            f"'{session_dir}'."
-        )
-
-    return resolved_out
+    validate_sort_paths(session_dir, out_dir)
+    return out_dir
 
 
 def _scan_images(session_dir: Path) -> List[Path]:
@@ -107,15 +144,44 @@ def _scan_images(session_dir: Path) -> List[Path]:
     return images
 
 
-def run_sort(
+def format_sort_event(event: SortEvent) -> str:
+    """Format a SortEvent as the CLI's traditional one-line progress text."""
+    prefix = f"[{event.index}/{event.total}] {event.name}:"
+    if event.label == "error":
+        return f"{prefix} ERROR ({event.error})"
+    if event.label == "good":
+        return f"{prefix} {event.score:.2f}/10 -> good"  # type: ignore[union-attr]
+    extra = ""
+    if event.restored_path is not None:
+        extra = f" -> restored/{event.restored_path.name}"
+    elif event.error:
+        extra = f" ({event.error})"
+    return f"{prefix} {event.score:.2f}/10 -> bad{extra}"  # type: ignore[union-attr]
+
+
+def format_sort_summary(summary: SortSummary) -> str:
+    """Format a SortSummary as the CLI's traditional summary text."""
+    return (
+        f"Summary: total={summary.total}, good={summary.good}, bad={summary.bad}, "
+        f"restored={summary.restored}, errors={summary.errors}. "
+        f"Output: {summary.output_dir}"
+    )
+
+
+def sort_session(
     session_dir: Union[str, Path],
-    weights_path: Union[str, Path] = Path("weights.json"),
+    out_dir: Optional[Union[str, Path]],
+    weights_path: Union[str, Path],
     threshold: float = config.DEFAULT_THRESHOLD,
-    out_dir: Optional[Union[str, Path]] = None,
     restore: bool = True,
-    progress_cb: Optional[Callable[[str], None]] = print,
+    progress: Optional[Callable[[SortEvent], None]] = None,
 ) -> SortSummary:
-    """Score all images in session_dir and sort into good/, bad/, and restored/."""
+    """Score all images in session_dir and sort into good/, bad/, and restored/.
+
+    out_dir may be None, in which case a timestamped folder next to the
+    session folder is used. ``progress``, if given, is called once per
+    image with a SortEvent. Expected failures raise PcmQarError subclasses.
+    """
     sess_path = Path(session_dir)
     out_path_arg = Path(out_dir) if out_dir is not None else None
 
@@ -154,12 +220,21 @@ def run_sort(
         try:
             feats = extract_features(img_path)
             q = score(feats, cal)
-        except (ImageReadError, Exception) as exc:
+        except Exception as exc:  # per-image failure must not stop the run
             n_errors += 1
             reason = str(exc).replace("\n", " ")
             rows.append((img_path.name, "", "", "", f"error: {reason}"))
-            if progress_cb:
-                progress_cb(f"[{idx}/{total}] {img_path.name}: ERROR ({reason})")
+            if progress:
+                progress(
+                    SortEvent(
+                        index=idx,
+                        total=total,
+                        name=img_path.name,
+                        score=None,
+                        label="error",
+                        error=reason,
+                    )
+                )
             continue
 
         if q >= threshold:
@@ -167,13 +242,19 @@ def run_sort(
             shutil.copy2(img_path, dest_file)
             n_good += 1
             rows.append((img_path.name, f"{q:.4f}", "good", "", "ok"))
-            if progress_cb:
-                progress_cb(f"[{idx}/{total}] {img_path.name}: {q:.2f}/10 -> good")
+            if progress:
+                progress(
+                    SortEvent(
+                        index=idx, total=total, name=img_path.name,
+                        score=q, label="good",
+                    )
+                )
         else:
             dest_file = _unique_path(bad_dir, img_path.name)
             shutil.copy2(img_path, dest_file)
             n_bad += 1
             restored_name = ""
+            restored_path: Optional[Path] = None
             status = "ok"
             if restore and restore_fn is not None:
                 cand_name = f"{img_path.stem}.png"
@@ -184,34 +265,62 @@ def run_sort(
                 try:
                     restore_fn(img_path, restored_dest)
                     restored_name = restored_dest.name
+                    restored_path = restored_dest
                     n_restored += 1
                 except Exception as exc:
                     reason = str(exc).replace("\n", " ")
                     status = f"restore-failed: {reason}"
             rows.append((img_path.name, f"{q:.4f}", "bad", restored_name, status))
-            if progress_cb:
-                extra = f" -> restored/{restored_name}" if restored_name else ""
-                if status.startswith("restore-failed"):
-                    extra = f" ({status})"
-                progress_cb(f"[{idx}/{total}] {img_path.name}: {q:.2f}/10 -> bad{extra}")
+            if progress:
+                progress(
+                    SortEvent(
+                        index=idx,
+                        total=total,
+                        name=img_path.name,
+                        score=q,
+                        label="bad",
+                        restored_path=restored_path,
+                        error=status if status.startswith("restore-failed") else None,
+                    )
+                )
 
     with scores_csv.open("w", encoding="utf-8", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(["image", "score", "destination", "restored_file", "status"])
         writer.writerows(rows)
 
-    if progress_cb:
-        progress_cb(
-            f"Summary: total={total}, good={n_good}, bad={n_bad}, "
-            f"restored={n_restored}, errors={n_errors}. Output: {target_out}"
-        )
-
     return SortSummary(
-        out_dir=target_out,
-        scores_csv=scores_csv,
         total=total,
         good=n_good,
         bad=n_bad,
         restored=n_restored,
         errors=n_errors,
+        output_dir=target_out,
+        scores_csv=scores_csv,
     )
+
+
+def run_sort(
+    session_dir: Union[str, Path],
+    weights_path: Union[str, Path] = Path("weights.json"),
+    threshold: float = config.DEFAULT_THRESHOLD,
+    out_dir: Optional[Union[str, Path]] = None,
+    restore: bool = True,
+    progress_cb: Optional[Callable[[str], None]] = print,
+) -> SortSummary:
+    """Legacy string-progress wrapper around sort_session (CLI-compatible)."""
+    def _progress(event: SortEvent) -> None:
+        if progress_cb:
+            progress_cb(format_sort_event(event))
+
+    summary = sort_session(
+        session_dir,
+        out_dir,
+        weights_path,
+        threshold=threshold,
+        restore=restore,
+        progress=_progress,
+    )
+    if progress_cb:
+        progress_cb(format_sort_summary(summary))
+    return summary

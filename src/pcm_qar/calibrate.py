@@ -6,7 +6,7 @@ import csv
 import math
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Tuple, Union
+from typing import List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
@@ -29,6 +29,47 @@ class CalibrationReport:
     n_used: int
     skipped: List[Tuple[str, str]]
     warnings: List[str]
+
+
+@dataclass
+class CalibrationResult:
+    """Result of calibrating from image/rating pairs."""
+
+    calibration: Calibration
+    weights_path: Optional[Path]
+    n_used: int
+    skipped: List[Tuple[str, str]]
+    warnings: List[str]
+
+    @property
+    def weights(self) -> List[float]:
+        """Fitted metric weights in METRIC_NAMES order."""
+        return list(self.calibration.weights)
+
+    @property
+    def n_skipped(self) -> int:
+        """Number of pairs skipped because the image was missing/unreadable."""
+        return len(self.skipped)
+
+    @property
+    def rmse(self) -> float:
+        """Training root-mean-square error."""
+        return self.calibration.train_rmse
+
+    @property
+    def mae(self) -> float:
+        """Training mean absolute error."""
+        return self.calibration.train_mae
+
+    @property
+    def spearman(self) -> float:
+        """Training Spearman rank correlation."""
+        return self.calibration.train_spearman
+
+    # Aliases matching the field names on Calibration.
+    train_rmse = rmse
+    train_mae = mae
+    train_spearman = spearman
 
 
 def project_simplex(v: np.ndarray) -> np.ndarray:
@@ -138,35 +179,46 @@ def _read_ratings_csv(
     return rows
 
 
-def run_calibration(
-    images_dir: Union[str, Path],
-    ratings_csv: Union[str, Path],
-    out_path: Union[str, Path] = Path("weights.json"),
+def calibrate_pairs(
+    pairs: Sequence[Tuple[Union[str, Path], float]],
+    out_path: Optional[Union[str, Path]] = Path("weights.json"),
     ridge_lambda: float = config.RIDGE_LAMBDA,
     rating_max: float = config.RATING_MAX,
-) -> CalibrationReport:
-    """Calibrate quality weights from rated images and write weights.json."""
-    img_dir = Path(images_dir)
-    if not img_dir.is_dir():
-        raise CalibrationError(f"Images directory not found: {img_dir}")
+) -> CalibrationResult:
+    """Calibrate quality weights from (image_path, rating) pairs.
 
-    csv_path = Path(ratings_csv)
-    rows = _read_ratings_csv(csv_path, rating_max=rating_max)
+    Missing or unreadable images are skipped (recorded in the result).
+    Raises CalibrationError for invalid ratings, too few usable images,
+    or identical ratings. When out_path is given, weights are saved there.
+    """
+    checked: List[Tuple[Path, float]] = []
+    for img_path_raw, rating_raw in pairs:
+        img_path = Path(img_path_raw)
+        try:
+            rating = float(rating_raw)  # type: ignore[arg-type]
+        except (TypeError, ValueError) as exc:
+            raise CalibrationError(
+                f"Invalid rating '{rating_raw}' for '{img_path.name}'."
+            ) from exc
+        if not math.isfinite(rating) or rating < 0.0 or rating > rating_max:
+            raise CalibrationError(
+                f"Rating {rating} for '{img_path.name}' is outside [0, {rating_max}]."
+            )
+        checked.append((img_path, rating))
 
     usable_vectors: List[np.ndarray] = []
     usable_ratings: List[float] = []
     skipped: List[Tuple[str, str]] = []
     warnings: List[str] = []
 
-    for img_name, rating in rows:
-        img_path = img_dir / img_name
+    for img_path, rating in checked:
         if not img_path.exists():
-            skipped.append((img_name, "file not found"))
+            skipped.append((img_path.name, "file not found"))
             continue
         try:
             feats = extract_features(img_path)
         except ImageReadError as exc:
-            skipped.append((img_name, str(exc)))
+            skipped.append((img_path.name, str(exc)))
             continue
         vec = np.array([feats[m] for m in config.METRIC_NAMES], dtype=np.float64)
         usable_vectors.append(vec)
@@ -242,12 +294,40 @@ def run_calibration(
         train_spearman=train_spearman,
         package_version=__version__,
     )
-    saved_path = cal.save(out_path)
+    saved_path = cal.save(out_path) if out_path is not None else None
 
-    return CalibrationReport(
+    return CalibrationResult(
         calibration=cal,
-        out_path=saved_path,
+        weights_path=saved_path,
         n_used=n_used,
         skipped=skipped,
         warnings=warnings,
+    )
+
+
+def run_calibration(
+    images_dir: Union[str, Path],
+    ratings_csv: Union[str, Path],
+    out_path: Union[str, Path] = Path("weights.json"),
+    ridge_lambda: float = config.RIDGE_LAMBDA,
+    rating_max: float = config.RATING_MAX,
+) -> CalibrationReport:
+    """Calibrate quality weights from rated images and write weights.json."""
+    img_dir = Path(images_dir)
+    if not img_dir.is_dir():
+        raise CalibrationError(f"Images directory not found: {img_dir}")
+
+    csv_path = Path(ratings_csv)
+    rows = _read_ratings_csv(csv_path, rating_max=rating_max)
+
+    pairs = [(img_dir / img_name, rating) for img_name, rating in rows]
+    result = calibrate_pairs(
+        pairs, out_path=out_path, ridge_lambda=ridge_lambda, rating_max=rating_max
+    )
+    return CalibrationReport(
+        calibration=result.calibration,
+        out_path=result.weights_path if result.weights_path is not None else Path(out_path),
+        n_used=result.n_used,
+        skipped=result.skipped,
+        warnings=result.warnings,
     )

@@ -13,9 +13,10 @@ from typing import Any, Optional
 import numpy as np
 
 from pcm_qar import config
+from pcm_qar.errors import PcmQarError
 
 
-class RestoreError(RuntimeError):
+class RestoreError(PcmQarError, RuntimeError):
     """Raised when DeBCR restoration cannot run (missing package, weights, or failure)."""
 
 

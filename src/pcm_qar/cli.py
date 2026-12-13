@@ -10,10 +10,16 @@ from typing import Optional, Sequence
 from pcm_qar import __version__, config
 from pcm_qar.calibrate import run_calibration
 from pcm_qar.environment import run_check, run_setup
+from pcm_qar.errors import PcmQarError
 from pcm_qar.features import ImageReadError, extract_features
 from pcm_qar.restore.runner import RestoreError
 from pcm_qar.scoring import score
-from pcm_qar.sorting import SortError, run_sort
+from pcm_qar.sorting import (
+    SortError,
+    format_sort_event,
+    format_sort_summary,
+    sort_session,
+)
 from pcm_qar.weights import Calibration, CalibrationError
 
 
@@ -51,13 +57,15 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
 
 
 def _cmd_sort(args: argparse.Namespace) -> int:
-    run_sort(
+    summary = sort_session(
         session_dir=Path(args.session_dir),
+        out_dir=Path(args.out) if args.out is not None else None,
         weights_path=Path(args.weights),
         threshold=float(args.threshold),
-        out_dir=Path(args.out) if args.out is not None else None,
         restore=not args.no_restore,
+        progress=lambda event: print(format_sort_event(event)),
     )
+    print(format_sort_summary(summary))
     return 0
 
 
@@ -65,6 +73,30 @@ def _cmd_setup(args: argparse.Namespace) -> int:
     home_override = Path(args.home) if args.home is not None else None
     run_setup(home_override=home_override)
     return 0
+
+
+def _cmd_gui(args: argparse.Namespace) -> int:
+    try:
+        from pcm_qar.gui.app import main as gui_main
+    except Exception as exc:
+        print(f"Error: cannot start the desktop app: {exc}", file=sys.stderr)
+        if sys.platform.startswith("linux"):
+            print(
+                "Hint: on Linux you may need: sudo apt install libxcb-cursor0",
+                file=sys.stderr,
+            )
+        return 2
+    try:
+        gui_args = ["--self-test"] if getattr(args, "self_test", False) else []
+        return int(gui_main(gui_args))
+    except Exception as exc:
+        print(f"Error: cannot start the desktop app: {exc}", file=sys.stderr)
+        if sys.platform.startswith("linux"):
+            print(
+                "Hint: on Linux you may need: sudo apt install libxcb-cursor0",
+                file=sys.stderr,
+            )
+        return 2
 
 
 def _cmd_check(args: argparse.Namespace) -> int:
@@ -150,6 +182,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_setup.set_defaults(func=_cmd_setup)
 
+    p_gui = sub.add_parser("gui", help="Launch the desktop app.")
+    p_gui.add_argument(
+        "--self-test",
+        action="store_true",
+        help="Build the main window, then exit (used by CI).",
+    )
+    p_gui.set_defaults(func=_cmd_gui)
+
     p_check = sub.add_parser(
         "check", help="Check environment, dependencies, weights, and run self-tests."
     )
@@ -174,6 +214,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     try:
         return int(args.func(args))
     except (
+        PcmQarError,
         CalibrationError,
         ImageReadError,
         RestoreError,

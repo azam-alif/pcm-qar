@@ -9,6 +9,7 @@ from typing import Dict, Mapping, Union
 import numpy as np
 
 from pcm_qar import config
+from pcm_qar.errors import PcmQarError
 from pcm_qar.loader import crop_border, load_image
 from pcm_qar.metrics import (
     compute_all_exposure_metrics,
@@ -17,7 +18,7 @@ from pcm_qar.metrics import (
 )
 
 
-class ImageReadError(Exception):
+class ImageReadError(PcmQarError):
     """Raised when an image file cannot be read or is invalid."""
 
 

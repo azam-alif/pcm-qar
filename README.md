@@ -26,7 +26,7 @@ Your original images are never changed or moved. They are only copied.
 - About 2 GB of free disk space if you want the restoration step (mostly TensorFlow; the DeBCR weights themselves are under 2 MB)
 - No GPU is needed: the `restore` extra installs the TensorFlow-CPU build, and restoration runs on the CPU
 
-Windows, Linux and macOS are supported (tested on Linux).
+Windows and Linux are supported (engine: tested on Linux; desktop app: CI on Linux and Windows; macOS not tested).
 
 ## 2. Install
 
@@ -50,6 +50,32 @@ pcm-qar setup
 ```
 
 If you only want scoring and sorting, without restoration, install with `pip install .` and add `--no-restore` when you sort.
+
+### Desktop app (recommended install)
+
+The easiest way to install everything, including the desktop app, is with [uv](https://docs.astral.sh/uv/) (on Windows: `winget install astral-sh.uv`; uv downloads Python 3.10 itself):
+
+```bash
+uv tool install --python 3.10 "pcm-qar[restore]"
+```
+
+[pipx](https://pipx.pypa.io/) does the same thing:
+
+```bash
+pipx install --python python3.10 "pcm-qar[restore]"
+```
+
+(Until the package is live on PyPI, use `"pcm-qar[restore] @ git+https://github.com/azam-alif/pcm-qar"` instead of `"pcm-qar[restore]"` in either command.)
+
+Start the app from any terminal with:
+
+```bash
+pcm-qar-gui        # or: pcm-qar gui
+```
+
+If the command is not found in a new terminal, run `uv tool update-shell` (or `pipx ensurepath`) once and open a new terminal. Update with `uv tool upgrade pcm-qar` (or `pipx upgrade pcm-qar`); remove with `uv tool uninstall pcm-qar` (or `pipx uninstall pcm-qar`). On Linux, if Qt reports the xcb plugin error, install the cursor library: `sudo apt install libxcb-cursor0`. On Windows, the Microsoft Visual C++ Redistributable may be required by TensorFlow. First run: `pcm-qar setup` downloads the DeBCR model once — or simply tick restoration in the app, which downloads it on the first restored run.
+
+The app has two tabs. **Calibration**: open images, give each a score from 0 to 10 (at least 9 images, using the whole range), and calibrate — this saves the app's own calibration in your user data folder (Linux: `~/.local/share/pcm-qar/calibration/`, Windows: `%LOCALAPPDATA%\pcm-qar\calibration\`, macOS: `~/Library/Application Support/pcm-qar/calibration/`), separate from any CLI `weights.json` in your working folder (the app does not read that file). **Assessment**: choose an input session folder and an output folder, optionally tick "Restore bad images (DeBCR)", and press Run; results go to a new timestamped sub-folder such as `2026-12-13_14-30-00_sorted/` inside your output folder, with the same `good/`/`bad/`/`restored/`/`scores.csv` layout as the CLI.
 
 `pcm-qar check` prints OK, FAIL or SKIPPED for each part (restore parts are SKIPPED when the `restore` extra is not installed) and tells you how to fix every FAIL.
 
@@ -182,6 +208,7 @@ One damaged or unreadable image never stops the run. It is listed in `scores.csv
 | Command | What it does |
 |---|---|
 | `pcm-qar score IMAGE` | prints the score of a single image |
+| `pcm-qar gui` | launches the desktop app (same as `pcm-qar-gui`) |
 | `pcm-qar check` | checks the installation |
 | `pcm-qar setup` | downloads the restoration model weights |
 | `pcm-qar --help` | lists everything |
@@ -218,13 +245,15 @@ The restoration uses **DeBCR** (a physics-informed neural network). It works on 
 | `pcm-qar setup` cannot download | check your internet connection and run it again; it is safe to repeat |
 | An image shows `error` in `scores.csv` | the file is damaged or in an unsupported format; supported: bmp, png, tif/tiff, jpg/jpeg, 8-bit and 16-bit, grayscale or colour |
 | `pcm-qar: command not found` | activate your virtual environment, or use `python -m pcm_qar` |
+| `pcm-qar-gui: command not found` after a uv/pipx install | run `uv tool update-shell` (or `pipx ensurepath`) once and open a new terminal |
+| Qt xcb plugin error when starting the app (Linux) | `sudo apt install libxcb-cursor0`, then start the app again |
 | Almost everything lands in `bad/` | your threshold may be too high for your own ratings; check `scores.csv` and your rated images, or lower `--threshold` |
 
 If something still fails, run `pcm-qar check` and read its output first.
 
 ## 7. For developers
 
-See [developer.md](developer.md) for the code structure, libraries, file-by-file description and how to run the tests.
+See [coreengine_developer.md](coreengine_developer.md) for the engine code structure, libraries, file-by-file description and how to run the tests, and [app_developer.md](app_developer.md) for the desktop app.
 
 ## 8. Credits
 

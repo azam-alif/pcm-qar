@@ -260,6 +260,14 @@ See [coreengine_developer.md](coreengine_developer.md) for the engine code struc
 - Poster and method: A. Azam, M. A. S. Mahodi, M. E. Hoque, Department of Physics, Shahjalal University of Science and Technology, Sylhet, Bangladesh.
 - Restoration network: DeBCR, R. Li et al., *Communications Engineering* 5(1), 25 (2026), installed as the `debcr` Python package (https://github.com/DeBCR/DeBCR, MIT license); its trained model is downloaded by `pcm-qar setup`. Please cite it if you use the restoration results.
 
+## AI Assistance
+
+This project was developed with AI-assisted coding using **Muse Ember 1.1** as the language model through the **OpenCode** coding agent.
+
+AI assistance was used for code generation, implementation, debugging, and software development. The project conception, research methodology, system requirements, and development direction were led by the author.
+
+The author is responsible for the project's scientific methodology, code review, testing, and final implementation.
+
 ## 9. License
 
 MIT License, see the file [LICENSE](LICENSE). You are free to use, copy, modify and share this software.
